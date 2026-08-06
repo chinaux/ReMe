@@ -148,6 +148,24 @@ def test_stat_directory_fallback():
     asyncio.run(run())
 
 
+def test_stat_gates_missing_md_suffix():
+    """stat auto-appends ``.md`` when ``path`` has no suffix, matching ``read``/``edit``."""
+
+    async def run():
+        with tempfile.TemporaryDirectory() as tmp, temp_chdir(tmp):
+            store = await _make_store({"topics/n.md": "---\nname: T\n---\nbody"})
+            step = crud_stat.StatStep(file_store=store)
+            await step(path="topics/n")
+            payload = _metadata(step)
+            assert payload["exists"] is True
+            assert payload["type"] == "file"
+            assert payload["frontmatter"] == {"name": "T"}
+            await store.close()
+        print("✓ test_stat_gates_missing_md_suffix passed")
+
+    asyncio.run(run())
+
+
 # -- list ----------------------------------------------------------------
 
 

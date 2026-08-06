@@ -26,6 +26,7 @@ import pytest
 from reme.components.file_store import LocalFileStore
 from reme.steps.file_io._path import _check_path_permission
 from reme.steps.file_io.edit import EditStep
+from reme.steps.file_io.frontmatter_read import FrontmatterReadStep
 from reme.steps.file_io.frontmatter_update import FrontmatterUpdateStep
 from reme.steps.file_io.read import ReadStep
 from reme.steps.file_io.write import WriteStep
@@ -150,6 +151,25 @@ async def test_scope_follows_markdown_suffix_gating():
         resp = await _run(ReadStep, store, path=NOTE.removesuffix(".md"), _allowed_paths=[NOTE])
         assert resp.success is True
         assert "gated" in str(resp.answer)
+        await store.close()
+
+
+@pytest.mark.asyncio
+async def test_frontmatter_steps_gate_missing_md_suffix():
+    """frontmatter_read and frontmatter_update auto-append ``.md`` like ``edit``."""
+    with tempfile.TemporaryDirectory() as tmp, temp_chdir(tmp):
+        note = "topics/demo-note.md"
+        _seed(Path(tmp), note, "---\nname: Demo\n---\nbody\n")
+        store = await _make_store()
+
+        bare = note.removesuffix(".md")
+        resp = await _run(FrontmatterReadStep, store, path=bare)
+        assert resp.success is True
+        assert resp.metadata["frontmatter"]["name"] == "Demo"
+
+        resp = await _run(FrontmatterUpdateStep, store, path=bare, metadata={"tags": ["demo"]})
+        assert resp.success is True
+        assert "tags" in (Path(tmp) / note).read_text(encoding="utf-8")
         await store.close()
 
 

@@ -58,7 +58,7 @@ def test_parse_empty_file():
 
 
 def test_parse_frontmatter_only():
-    """A file with only frontmatter (no body) → no chunks, no links."""
+    """A file with only frontmatter → one searchable frontmatter chunk, no links."""
 
     async def run():
         with tempfile.TemporaryDirectory() as tmp, temp_chdir(tmp):
@@ -66,7 +66,10 @@ def test_parse_frontmatter_only():
             chunker = MarkdownFileChunker()
             node, chunks = await chunker.chunk(path)
             assert node.front_matter.name == "t"
-            assert chunks == []
+            assert len(chunks) == 1
+            assert chunks[0].text == "t"
+            assert chunks[0].start_line == 1
+            assert chunks[0].end_line == 3
             assert node.links == []
         print("✓ test_parse_frontmatter_only passed")
 
@@ -90,18 +93,23 @@ def test_parse_frontmatter_metadata_is_opt_in():
             chunker = MarkdownFileChunker(chunk_byte_size=500)
             _, chunks = await chunker.chunk(path)
 
-            assert len(chunks) == 1
+            assert len(chunks) == 2
             assert chunks[0].metadata == {}
+            assert chunks[1].metadata == {}
 
             chunker = MarkdownFileChunker(chunk_byte_size=500, include_frontmatter_in_metadata=True)
             _, chunks = await chunker.chunk(path)
 
-            assert len(chunks) == 1
-            assert chunks[0].metadata == {
-                "name": "locomo-event",
-                "description": "Jon lost his job",
-                "conversation_date": "2023-01-19",
-            }
+            assert len(chunks) == 2
+            assert all(
+                chunk.metadata
+                == {
+                    "name": "locomo-event",
+                    "description": "Jon lost his job",
+                    "conversation_date": "2023-01-19",
+                }
+                for chunk in chunks
+            )
         print("✓ test_parse_frontmatter_metadata_is_opt_in passed")
 
     asyncio.run(run())
@@ -129,8 +137,8 @@ def test_parse_frontmatter_metadata_keys_allowlist():
                 include_frontmatter_keys_in_metadata=["conversation_date"],
             )
             _, chunks = await chunker.chunk(path)
-            assert len(chunks) == 1
-            assert chunks[0].metadata == {"conversation_date": "2023-01-19"}
+            assert len(chunks) == 2
+            assert all(chunk.metadata == {"conversation_date": "2023-01-19"} for chunk in chunks)
 
             # Allow-list with a key not present in frontmatter is a no-op for that key.
             chunker = MarkdownFileChunker(
@@ -139,7 +147,7 @@ def test_parse_frontmatter_metadata_keys_allowlist():
                 include_frontmatter_keys_in_metadata=["conversation_date", "absent"],
             )
             _, chunks = await chunker.chunk(path)
-            assert chunks[0].metadata == {"conversation_date": "2023-01-19"}
+            assert all(chunk.metadata == {"conversation_date": "2023-01-19"} for chunk in chunks)
 
             # Empty allow-list (not None) keeps the legacy "all non-empty keys" behavior.
             chunker = MarkdownFileChunker(
@@ -148,11 +156,15 @@ def test_parse_frontmatter_metadata_keys_allowlist():
                 include_frontmatter_keys_in_metadata=[],
             )
             _, chunks = await chunker.chunk(path)
-            assert chunks[0].metadata == {
-                "name": "locomo-event",
-                "description": "Jon lost his job",
-                "conversation_date": "2023-01-19",
-            }
+            assert all(
+                chunk.metadata
+                == {
+                    "name": "locomo-event",
+                    "description": "Jon lost his job",
+                    "conversation_date": "2023-01-19",
+                }
+                for chunk in chunks
+            )
 
             # Allow-list is ignored when the master toggle is off (back-compat default).
             chunker = MarkdownFileChunker(
@@ -161,8 +173,38 @@ def test_parse_frontmatter_metadata_keys_allowlist():
                 include_frontmatter_keys_in_metadata=["conversation_date"],
             )
             _, chunks = await chunker.chunk(path)
-            assert chunks[0].metadata == {}
+            assert all(chunk.metadata == {} for chunk in chunks)
         print("✓ test_parse_frontmatter_metadata_keys_allowlist passed")
+
+    asyncio.run(run())
+
+
+def test_frontmatter_search_text_includes_name_description_and_tags():
+    """Frontmatter values are extracted into a searchable chunk."""
+
+    async def run():
+        with tempfile.TemporaryDirectory() as tmp, temp_chdir(tmp):
+            body = (
+                "---\n"
+                "name: Quick Start Demo\n"
+                'description: "快速开始示例记忆"\n'
+                'tags: ["demo", "quick-start"]\n'
+                "---\n"
+                "# Quick Start Demo\n"
+            )
+            path = _write_md(tmp, "front-search.md", body)
+            chunker = MarkdownFileChunker(chunk_byte_size=500)
+            node, chunks = await chunker.chunk(path)
+
+            assert len(chunks) == 2
+            assert node.chunk_ids == [c.id for c in chunks]
+            assert "Quick Start Demo" in chunks[0].text
+            assert "快速开始示例记忆" in chunks[0].text
+            assert "demo" in chunks[0].text
+            assert "quick-start" in chunks[0].text
+            assert chunks[0].start_line == 1
+            assert chunks[0].end_line == 5
+        print("✓ test_frontmatter_search_text_includes_name_description_and_tags passed")
 
     asyncio.run(run())
 
@@ -419,7 +461,7 @@ def test_parse_excessive_sections_uses_plain_text_without_ast():
             assert isinstance(chunker, DefaultFileChunker)
             assert len(chunks) > 1
             assert max(len(chunk.text.encode("utf-8")) for chunk in chunks) <= chunker.chunk_byte_size
-            assert chunks[0].start_line == 4
+            assert chunks[1].start_line == 4
             assert node.front_matter.name == "fallback"
             assert node.chunk_ids == [chunk.id for chunk in chunks]
             assert {(link.target_path, link.source_path) for link in node.links} == {
@@ -557,9 +599,11 @@ def test_parse_frontmatter_preserves_original_line_numbers():
             path = _write_md(tmp, "front-lines.md", body)
             chunker = MarkdownFileChunker(chunk_byte_size=500)
             _, chunks = await chunker.chunk(path)
-            assert len(chunks) == 1
-            assert chunks[0].start_line == 4
-            assert chunks[0].end_line == 6
+            assert len(chunks) == 2
+            assert chunks[0].start_line == 1
+            assert chunks[0].end_line == 3
+            assert chunks[1].start_line == 4
+            assert chunks[1].end_line == 6
         print("✓ test_parse_frontmatter_preserves_original_line_numbers passed")
 
     asyncio.run(run())
@@ -576,8 +620,8 @@ def test_parse_frontmatter_offsets_split_table_rows():
             chunker = MarkdownFileChunker(chunk_byte_size=100)
             _, chunks = await chunker.chunk(path)
             assert len(chunks) > 1
-            assert chunks[0].start_line == 6
-            assert chunks[0].end_line >= chunks[0].start_line
+            table_chunk = next(c for c in chunks if c.start_line == 6)
+            assert table_chunk.end_line >= table_chunk.start_line
         print("✓ test_parse_frontmatter_offsets_split_table_rows passed")
 
     asyncio.run(run())
@@ -606,6 +650,7 @@ if __name__ == "__main__":
     test_parse_empty_file()
     test_parse_frontmatter_only()
     test_parse_frontmatter_metadata_is_opt_in()
+    test_frontmatter_search_text_includes_name_description_and_tags()
     test_parse_small_body_one_chunk()
     test_parse_small_children_are_cached_without_recursive_calls()
     test_parse_child_cache_flushes_at_exact_limit()

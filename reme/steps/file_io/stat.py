@@ -24,7 +24,7 @@ from pathlib import Path
 
 import frontmatter
 
-from ._path import resolve_path
+from ._path import gate_md, resolve_path
 from ..base_step import BaseStep
 from ...components import R
 
@@ -46,6 +46,13 @@ class StatStep(BaseStep):
             self.context.response.metadata.update({"path": path, "exists": False, "error": err or "invalid path"})
             self.logger.info(f"[{self.name}] path={path} error={err!r}")
             return
+        # ``stat`` accepts both files and directories. Only auto-append ``.md``
+        # when the raw path does not already exist; if a directory exists at the
+        # raw path, report it as-is rather than gating to a sibling ``.md`` file.
+        if target.exists():
+            is_md = target.suffix.lower() == ".md"
+        else:
+            target, is_md = gate_md(target)
         if not target.exists():
             self.context.response.success = False
             self.context.response.answer = f"stat: {path} not found"
@@ -65,7 +72,7 @@ class StatStep(BaseStep):
         if target.is_file():
             payload["size"] = st.st_size
             payload["mime"] = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-            if target.suffix == ".md":
+            if is_md:
                 try:
                     meta = dict(frontmatter.loads(target.read_text(encoding="utf-8")).metadata)
                 except Exception:

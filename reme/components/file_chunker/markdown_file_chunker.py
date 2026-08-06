@@ -122,6 +122,10 @@ class MarkdownFileChunker(DefaultFileChunker):
         front_matter, content, line_offset = self._parse_front_matter(file_path.read_text(encoding=self.encoding))
 
         chunks: list[FileChunk] = []
+        frontmatter_chunk = self._make_frontmatter_chunk(front_matter, rel_path, line_offset)
+        if frontmatter_chunk is not None:
+            chunks.append(frontmatter_chunk)
+
         if content and content.strip():
             section_count = self._count_sections(content, stop_after=self.max_ast_sections)
             if self.max_ast_sections is not None and section_count > self.max_ast_sections:
@@ -129,14 +133,14 @@ class MarkdownFileChunker(DefaultFileChunker):
                     f"Markdown AST skipped for {rel_path}: sections>{self.max_ast_sections}; "
                     "using plain-text chunking",
                 )
-                chunks = self._chunk_plain_text(content, rel_path, line_offset)
+                chunks.extend(self._chunk_plain_text(content, rel_path, line_offset))
             else:
                 from mistletoe.markdown_renderer import MarkdownRenderer
                 from mistletoe.block_token import Document
 
                 with MarkdownRenderer() as renderer:
                     tree = self._build_tree(Document(content), renderer, line_offset=line_offset)
-                    chunks = self._chunk_node(tree, (), rel_path, renderer)
+                    chunks.extend(self._chunk_node(tree, (), rel_path, renderer))
             if self.include_frontmatter_in_metadata:
                 chunk_metadata = self._chunk_metadata(
                     front_matter,
@@ -252,6 +256,49 @@ class MarkdownFileChunker(DefaultFileChunker):
         dumped = front_matter.model_dump(mode="json")
         filtered = dumped if not allow_keys else {k: dumped.get(k) for k in allow_keys if k in dumped}
         return {key: value for key, value in filtered.items() if value not in (None, "")}
+
+    @staticmethod
+    def _frontmatter_search_text(front_matter: FileFrontMatter) -> str:
+        """Extract searchable text from parsed frontmatter values.
+
+        Scalar strings and lists of scalars are included so that ``name``,
+        ``description``, and tags are discoverable by the keyword index.
+        Field names are omitted to avoid polluting every document with
+        generic terms like ``name`` or ``description``.
+        """
+        parts: list[str] = []
+        for value in (front_matter.name, front_matter.description):
+            if isinstance(value, str) and value:
+                parts.append(value)
+        for value in (front_matter.model_extra or {}).values():
+            if isinstance(value, str) and value:
+                parts.append(value)
+            elif isinstance(value, list):
+                list_text = " ".join(str(v) for v in value if v is not None)
+                if list_text:
+                    parts.append(list_text)
+        return "\n\n".join(parts)
+
+    def _make_frontmatter_chunk(
+        self,
+        front_matter: FileFrontMatter,
+        path: str,
+        line_offset: int,
+    ) -> FileChunk | None:
+        """Create a searchable chunk for frontmatter text.
+
+        Returns ``None`` when frontmatter has no searchable values, so
+        frontmatter-only files with empty metadata still produce no chunks.
+        """
+        text = self._frontmatter_search_text(front_matter)
+        if not text:
+            return None
+        return FileChunk(
+            path=path,
+            start_line=1,
+            end_line=max(1, line_offset),
+            text=text,
+        ).set_hash_id()
 
     def _build_tree(self, doc: Any, renderer, line_offset: int = 0) -> MdNode:
         """Heading-level stack folds mistletoe's flat children into nested
